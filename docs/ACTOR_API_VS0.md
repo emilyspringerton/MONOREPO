@@ -1,0 +1,203 @@
+# Unified Actor API — VS0
+
+VS0 is deliberately three reviewable slices. Nothing in this change adds live
+SHANKPIT↔GFD `SV*` mob networking, Hamr World HUD work, matchmaking, ratings
+changes beyond the existing values, or RL/ML training.
+
+## 1. File plan
+
+### GoblinFoxDragon — Slice 1 (duel lifecycle)
+
+| File | Change |
+|---|---|
+| `server/duel/duel.go` | Added `PhaseIdle`, terminal `EndReason`/`Loser`/`EndedAt` fields. Existing `Challenge`, `Accept`, `Forfeit`, `ReportHP`, `ExpirePending` now delegate to the one transition function instead of mutating maps themselves. |
+| `server/duel/lifecycle.go` | New. The only authoritative transition table, typed `Outcome`, `EndReason`, `Transition`, `RejectionReason`, `RejectionError`, and `OutcomeFor`. |
+| `server/duel/lifecycle_test.go` | New. Challenge/accept/HP/expiry/forfeit and invalid/out-of-order transitions, including per-actor WON/LOST/FORFEIT/CANCELLED. |
+
+### GoblinFoxDragon — Slice 2 (typed intents + MUD adapter)
+
+| File | Change |
+|---|---|
+| `server/duel/intent.go` | New. `IntentType`, `Intent`, `IntentResult`, and `Manager.ApplyIntent`. It validates actor/target/duel ref and calls the same `transition`. |
+| `server/duel/intent_test.go` | New. Intent vs legacy API state equality, duplicate and unauthorized rejection, idempotent non-mutation, duel-ref mismatch, missing fields. |
+| `apps2/mud/duel_intent_adapter.go` | New. The text-command adapter: `applyDuelIntent` and the error text helper. It has no validation of its own. |
+| `apps2/mud/main.go` | `cmdDuelChallenge`, `cmdDuelAccept`, `cmdDuelForfeit` now build typed intents and call the adapter. Existing player-visible messages are preserved. |
+| `apps2/mud/duel_intent_adapter_test.go` | New. The real command handlers vs direct intents, plus duplicate/unauthorized commands. |
+
+### SHANKPIT — Slice 3 (headless scenario)
+
+| File | Change |
+|---|---|
+| `packages/simulation/actor_scenario.h` | New public contract: phases, duel phases, event bits, typed actions, observation and step result. |
+| `packages/simulation/actor_scenario.c` | New implementation: `reset(seed)`, `observe()`, `step(action)`. Movement is `shankpit_simulate_movement_tick`; combat is `phys_try_melee_strike`; the body is a real `witness_ai_spawn_citizen`. No SDL/window/render/input. |
+| `packages/simulation/actor_scenario_test.c` | New scripted headless test: reset/observe, movement, one attack, terminal/duplicate rejection, invalid axis/target, and two identical seed/action runs. |
+| `Makefile` | New `test-actor-scenario` target. |
+
+### Shared
+
+| File | Change |
+|---|---|
+| `docs/ACTOR_API_VS0.md` | This plan and the contract below. |
+
+## 2. Contracts
+
+### Go: lifecycle (source of truth for GFD)
+
+```go
+type Phase string
+const (
+    PhaseIdle Phase = "Idle"; PhasePending = "Pending"
+    PhaseActive = "Active"; PhaseDone = "Done"
+)
+
+type EndReason string
+const (
+    EndReasonHP = "hp"; EndReasonForfeit = "forfeit"
+    EndReasonExpired = "expired"; EndReasonCancelled = "cancelled"
+)
+
+type Outcome string
+const (
+    OutcomeWon = "WON"; OutcomeLost = "LOST"
+    OutcomeForfeit = "FORFEIT"; OutcomeCancelled = "CANCELLED"
+)
+
+type Transition string
+const (
+    TransitionChallenge = "CHALLENGE"; TransitionAccept = "ACCEPT"
+    TransitionForfeit = "FORFEIT"; TransitionHP = "HP"; TransitionExpire = "EXPIRE"
+)
+```
+
+The legal edges live in exactly one table:
+
+| from | transition | actor | to |
+|---|---|---|---|
+| Idle | CHALLENGE | challenger | Pending |
+| Pending | ACCEPT | defender | Active |
+| Pending | FORFEIT | challenger | Done (CANCELLED) |
+| Pending | EXPIRE | server | Done (CANCELLED) |
+| Active | FORFEIT | challenger or defender | Done (FORFEIT) |
+| Active | HP | server | Done (WON/LOST) |
+
+`OutcomeFor(slot)` is per-actor: a completed HP duel is `WON` for the winner and
+`LOST` for the loser; a forfeit is `FORFEIT` for the forfeiter and `WON` for the
+other participant; an expiry or a cancelled pending challenge is `CANCELLED` for
+both. A non-participant or unfinished duel has no outcome.
+
+### Go: typed intent (source of truth for GFD actor callers)
+
+```go
+type IntentType string
+const (
+    IntentChallenge IntentType = "CHALLENGE"
+    IntentAccept    IntentType = "ACCEPT"
+    IntentForfeit   IntentType = "FORFEIT"
+)
+
+type Intent struct {
+    Type    IntentType `json:"type"`
+    Actor   string     `json:"actor"`
+    Target  string     `json:"target,omitempty"`
+    DuelRef string     `json:"duel_ref,omitempty"`
+}
+
+type IntentResult struct {
+    Accepted     bool
+    State        *State
+    RejectReason RejectionReason
+    Err          error
+}
+```
+
+`Actor` and `Target` are slot keys. `DuelRef` is optional and, when set, must be
+the challenged slot (the VS0 duel reference). Both `Manager.Challenge` and the
+MUD text command ultimately call the same `transition`.
+
+### C: headless scenario (SHANKPIT)
+
+```c
+typedef enum {
+    ACTOR_SCENARIO_MOVE = 0,
+    ACTOR_SCENARIO_ATTACK = 1
+} ActorScenarioActionType;
+
+typedef struct {
+    ActorScenarioActionType type;
+    float forward, strafe;  /* [-1,1] */
+    int target_id;          /* -1 = the scenario target */
+} ActorScenarioAction;
+
+typedef struct {
+    int tick; unsigned int now_ms; int actor_id;
+    float x, y, z;
+    int health, shield, ammo, current_weapon;
+    int target_id, target_health;
+    float target_x, target_z;
+    int nearby_entities, phase, duel_phase, done;
+} ActorScenarioObservation;
+
+typedef struct {
+    ActorScenarioObservation observation;
+    unsigned int events;
+    float reward_or_outcome;
+    int done, accepted;
+    const char *reject_reason;
+} ActorScenarioStepResult;
+
+void actor_scenario_reset(unsigned int seed);
+void actor_scenario_observe(ActorScenarioObservation *out);
+void actor_scenario_step(const ActorScenarioAction *action, ActorScenarioStepResult *out);
+```
+
+Phases are `IDLE=0`, `ENGAGED=1`, `DONE=2`; duel phases are `IDLE=0`,
+`ACTIVE=1`, `DONE=2`; events are `MOVED=1`, `HIT=2`, `TARGET_DEFEATED=4`,
+`ACTOR_DEFEATED=8`.
+
+### PARENA
+
+No PARENA code path participates in VS0's duel lifecycle or in the SHANKPIT
+witness scenario, so this slice intentionally does **not** add a third executable
+source of truth in PARENA. The stable numeric contract that a future PARENA module
+would generate or mirror is:
+
+```prn
+;; actor_api_contract (proposed; add only when a PARENA consumer exists)
+;; phase:      0 idle, 1 pending, 2 active, 3 done
+;; end-reason: 0 none, 1 hp, 2 forfeit, 3 expired, 4 cancelled
+;; outcome:    0 none, 1 won, 2 lost, 3 forfeit, 4 cancelled
+;; intent:     0 challenge, 1 accept, 2 forfeit
+;; transition: 0 challenge, 1 accept, 2 forfeit, 3 hp, 4 expire
+;; role:       1 challenger, 2 defender, 4 server
+```
+
+The executable definitions live in Go (`server/duel`) and C
+(`actor_scenario.h`); a PARENA contract module should be generated from, or
+consume, one of those, not hand-maintained beside both.
+
+## 3. Hamr World seam decision
+
+PARENA's Hamr World is shipped to SHANKPIT as a compiled object that exports
+`sp_init`, `sp_frame`, `sp_key`, `sp_pointer`, `sp_zone`, … but no per-state
+`reset`/`observe`/`step` ABI. Extracting one from inside that object would mean
+changing PARENA's survival game state and its emitter, which is the invasive
+refactor VS0 forbids.
+
+Instead Slice 3 places the seam on the actor-facing SHANKPIT side: one real
+`witness_ai` citizen, one AI actor, and the existing shared movement
+(`shankpit_simulate_movement_tick`) and combat (`phys_try_melee_strike`) paths.
+That is deterministic, headless, and still authoritative. The next minimal seam,
+if the compiled Hamr World state itself must be observed, is a PARENA-exported
+snapshot (actor position/health/target/phase) plus a state-only step entry point
+that `sp_frame` can call with a supplied clock, without SDL or rendering.
+
+## 4. Verification
+
+```sh
+cd MONOREPO/GoblinFoxDragon
+GOWORK=off go test ./server/duel/ ./apps2/mud/
+
+cd MONOREPO/SHANKPIT
+make test-actor-scenario
+make test-witness-ai-zombies   # pre-existing citizen population tests
+```
