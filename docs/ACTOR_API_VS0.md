@@ -156,24 +156,37 @@ Phases are `IDLE=0`, `ENGAGED=1`, `DONE=2`; duel phases are `IDLE=0`,
 
 ### PARENA
 
-No PARENA code path participates in VS0's duel lifecycle or in the SHANKPIT
-witness scenario, so this slice intentionally does **not** add a third executable
-source of truth in PARENA. The stable numeric contract that a future PARENA module
-would generate or mirror is:
+No PARENA code path owns VS0's duel lifecycle or drives the SHANKPIT witness
+scenario: the authoritative state is mutable per-player Go state, and a PARENA mod
+is a stateless, total, integer-in/integer-out function compiled ahead of time to
+C. Moving the lifecycle into PARENA would therefore hand server authority to a
+function with no state, no clock and no slots.
+
+What PARENA does hold is a **read-only mirror** of the actor-facing rules:
+`PARENA/stdlib/gfd/duel_protocol.prn` (`duel-outcome`, `duel-transition-allowed`),
+with the same encoding every other cross-world rule uses:
 
 ```prn
-;; actor_api_contract (proposed; add only when a PARENA consumer exists)
 ;; phase:      0 idle, 1 pending, 2 active, 3 done
 ;; end-reason: 0 none, 1 hp, 2 forfeit, 3 expired, 4 cancelled
 ;; outcome:    0 none, 1 won, 2 lost, 3 forfeit, 4 cancelled
-;; intent:     0 challenge, 1 accept, 2 forfeit
-;; transition: 0 challenge, 1 accept, 2 forfeit, 3 hp, 4 expire
+;; transition: 1 challenge, 2 accept, 3 forfeit, 4 hp, 5 expire
 ;; role:       1 challenger, 2 defender, 4 server
+;; allowed:    1 / 0
 ```
 
-The executable definitions live in Go (`server/duel`) and C
-(`actor_scenario.h`); a PARENA contract module should be generated from, or
-consume, one of those, not hand-maintained beside both.
+It is kept honest mechanically, not by review:
+
+- `PARENA/scripts/gen_gfd_duel_parity.sh` builds the mirror's C and writes
+  `GoblinFoxDragon/server/duel/testdata/duel_parity.txt` (100 rows, generated,
+  never hand-edited).
+- `GoblinFoxDragon/server/duel/parity_test.go` asserts `transitionTable` and
+  `OutcomeFor` produce exactly those rows. Flipping one answer in the mirror makes
+  the test fail with the disagreeing row, which was verified by mutation.
+
+So the executable definitions stay in Go (`server/duel`) and C
+(`actor_scenario.h`); the PARENA module restates the contract and cannot drift
+silently from it.
 
 ## 3. Hamr World seam decision
 
@@ -194,6 +207,9 @@ that `sp_frame` can call with a supplied clock, without SDL or rendering.
 ## 4. Verification
 
 ```sh
+cd MONOREPO/PARENA
+PARENA_BIN=./.parena-bootstrap scripts/gen_gfd_duel_parity.sh
+
 cd MONOREPO/GoblinFoxDragon
 GOWORK=off go test ./server/duel/ ./apps2/mud/
 
