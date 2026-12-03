@@ -204,14 +204,58 @@ if the compiled Hamr World state itself must be observed, is a PARENA-exported
 snapshot (actor position/health/target/phase) plus a state-only step entry point
 that `sp_frame` can call with a supplied clock, without SDL or rendering.
 
-## 4. Verification
+## 4. GFD mob-to-actor adapter (first GFD-facing slice)
+
+The next milestone after VS0's groundwork is not more actor kinds and not a
+second AI: it is presenting the mobs GFD already runs as Actor API entities.
+Existing mobs keep their AI, position, health, aggro and combat; the adapter is
+a view plus a typed action route.
+
+| File | Role |
+|---|---|
+| `server/actor/actor.go` | Neutral contract: namespaced `ID`, `Facts`, `Action`, `Reason`, `Result`. No game imports, no state. |
+| `server/mob/actor.go` | Read side: `ActorID`, `ActorFacts`, `Registry.ActorFacts`. Facts are read from the live `Mob`, never copied. |
+| `apps2/mud/mob_actor.go` | Write side: `applyMobActor` routes observe/attack/move against the player's zone. |
+
+**Facts** (all read from `mob.Mob` at observation time): actor ID `mob:<mobID>`,
+actor kind `mob`, display name, mob kind, scene ID, position, HP/max HP, AI state
+(`idle`/`pursuing`/`returning`/`dead`/`burrowed`), aggro target as
+`player:<slot>`, and the actions the mob currently accepts.
+
+**Actions**:
+
+- `observe` — always accepted; returns the facts above.
+- `attack` — accepted while the mob is alive and targetable. It calls the existing
+  `cmdAttack` engage path, so target selection, auto-approach, tagging and the
+  ordinary tick's swing, TP, enmity, loot and kill credit remain the server's one
+  implementation. Refused as `actor_dead` or `actor_untargetable` otherwise.
+- `move` — always refused with `unsupported`. The mob's AI owns movement
+  (chase, leash, burrow travel); accepting a move would duplicate or bypass it.
+
+Requests naming another caller are refused with `wrong_actor`, and IDs that are
+not mobs in the caller's zone with `unknown_actor`. Nothing is mutated on a
+refusal.
+
+**Tests**: `server/mob/actor_test.go` covers identity stability, facts tracking
+the authority, dead/burrowed action sets and foreign IDs.
+`apps2/mud/mob_actor_test.go` observes a spawned mob, attacks it through the
+contract, resolves the swing through `Registry.TickPlayer`, checks explicit
+rejections do not mutate, and confirms the plain `attack` command still targets
+as before.
+
+**Still open, in order**: represent these facts in Hamr World as a faithful
+server-owned view (no local AI), then let players and NPCs act through the same
+path for shared behavior and parties. The live `SV*` transport remains a
+separate follow-up.
+
+## 5. Verification
 
 ```sh
 cd MONOREPO/PARENA
 PARENA_BIN=./.parena-bootstrap scripts/gen_gfd_duel_parity.sh
 
 cd MONOREPO/GoblinFoxDragon
-GOWORK=off go test ./server/duel/ ./apps2/mud/
+GOWORK=off go test ./server/actor/ ./server/mob/ ./server/duel/ ./apps2/mud/
 
 cd MONOREPO/SHANKPIT
 make test-actor-scenario
