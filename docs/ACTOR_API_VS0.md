@@ -241,7 +241,10 @@ the authority, dead/burrowed action sets and foreign IDs.
 `apps2/mud/mob_actor_test.go` observes a spawned mob, attacks it through the
 contract, resolves the swing through `Registry.TickPlayer`, checks explicit
 rejections do not mutate, and confirms the plain `attack` command still targets
-as before.
+as before. Attack rejection coverage also proves that engaging at range does
+not bypass the server's own check (`ErrOutOfRange` until the hero closes), that
+a target killed through the authoritative combat is then refused as
+`actor_dead`, and that a mob in another zone is `unknown_actor`.
 
 ## 5. Players on the same contract
 
@@ -287,16 +290,86 @@ its `mob.Registry`, each through its own adapter.
 The view holds no AI and no state; rebuilding it reads the authorities again, so
 a knockout, a target change or a mob leaving the scene shows up on the next
 build. Dead and burrowed actors stay in the view with their state, so the client
-decides how to draw them. This is the view, not a new transport: `SVMOBS`,
-`SVPEERS` and `SVROSTER` are untouched, and a wire form is the separate
-follow-up.
+decides how to draw them.
 
-**Tests**: `server/actor/view_test.go`, `apps2/mud/actor_view_test.go`.
+### Wire form
 
-**Still open**: a wire form for the view; shared behavior and parties on the
-same action path; the live `SV*` transport.
+`server/actor/wire.go` gives the view a transport-independent encoding:
 
-## 7. Verification
+```
+<zone> <entry>;<entry>;...
+id,kind,name,mobkind,x,y,z,hp,maxhp,state,target,actions
+```
+
+Each entry has twelve comma-separated fields, `actions` is `+`-joined, and every
+string field is percent-escaped so a label containing a separator cannot change
+the shape of the line. `EncodeView` and `DecodeView` round-trip every fact;
+the zone is carried once for the view and restored on each decoded fact (the
+wire form does not repeat it per actor).
+
+The MUD sends the view to a SURVIVAL client (`svSync`) on its own line:
+
+```
+SVACTORS <zone> <i>/<n> <entries>
+```
+
+A crowded zone is split between entries across `n` lines, each keeping at most
+900 bytes of entry text inside the client's 1023-byte line buffer; a client
+concatenates the chunks' entries in order and calls `DecodeView`. It is sent on
+arrival in a zone and once per tick whenever the view changed. `SVMOBS`,
+`SVPEERS` and `SVROSTER` are untouched: this adds a line, it does not replace
+the existing ones.
+
+**Tests**: `server/actor/view_test.go`, `server/actor/wire_test.go`,
+`apps2/mud/actor_view_test.go` (live-view round trip, chunk reassembly and line
+budget, changed-only delivery, text players receive nothing).
+
+## 7. Party actions on the same path
+
+Party membership joins the contract with three typed actions; the party code
+stays the only authority:
+
+| Action | Meaning |
+|---|---|
+| `party_invite` | invite another player; `Request.Target` names the invitee |
+| `party_accept` | accept the pending invitation addressed to the caller |
+| `party_leave` | leave the caller's party (disbanding it when the last member leaves) |
+
+All three act on the caller: `Actor` and `By` are the caller's actor ID. A
+player's facts list `observe` plus these three actions; `attack` and `move`
+remain absent. `applyActor` routes them to `applyPartyActor`, which calls the
+same `partyInvite` core the `invite` command uses, plus `cmdAccept` and
+`cmdLeaveParty`. Those functions return the party decision as an error and print
+the same player-facing messages as before, so the text commands and the actor
+path share one implementation (the actor path resolves the invitee by actor ID,
+never by display name).
+`gw.parties`, `gw.playerParty`, `gw.pendingInvites` and `party.Party` are still
+the only party state; nothing in the adapter mutates them itself.
+
+Refusals are typed:
+
+| Situation | Reason |
+|---|---|
+| inviter is not the leader | `not_leader` |
+| party is at six players | `party_full` |
+| invitee is already in a party | `already_in_party` |
+| accept with no pending invitation (or the party is gone) | `no_invite` |
+| leave when not in a party | `not_in_party` |
+| invite self, or name a different caller | `wrong_actor` |
+| invitee does not exist | `unknown_actor` |
+
+Party membership is not spatial, and the existing `invite` command already
+reaches every online player, so party invitations cross zones; `observe` and
+`attack` stay limited to the caller's zone.
+
+**Tests**: `apps2/mud/party_actor_test.go` (actor invite/accept/leave against
+the live party maps, cross-zone invite, every refusal without mutation, and the
+text commands still behaving as before).
+
+**Still open**: Hamr World's client rendering of `SVACTORS`; NPC party
+invitations; the live SHANKPIT↔GFD `SV*` mob transport.
+
+## 8. Verification
 
 ```sh
 cd MONOREPO/PARENA
