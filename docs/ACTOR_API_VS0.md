@@ -243,12 +243,60 @@ contract, resolves the swing through `Registry.TickPlayer`, checks explicit
 rejections do not mutate, and confirms the plain `attack` command still targets
 as before.
 
-**Still open, in order**: represent these facts in Hamr World as a faithful
-server-owned view (no local AI), then let players and NPCs act through the same
-path for shared behavior and parties. The live `SV*` transport remains a
-separate follow-up.
+## 5. Players on the same contract
 
-## 5. Verification
+The mob adapter's counterpart for heroes: `apps2/mud/player_actor.go` reads a
+live `*player` and reports the same `actor.Facts` shape.
+
+| Fact | Source |
+|---|---|
+| ID | `player:<slot>` |
+| kind | `player` |
+| name | `p.name` |
+| zone, pos | `p.zoneID`, `p.pos` |
+| HP / max HP | `p.hp`, `p.maxHP` |
+| state | `idle`, `casting` (a cast in flight), `dead` (0 HP, knocked out) |
+| target | `p.combat.TargetMobID` as `mob:<id>`, empty when none |
+| actions | `observe` |
+
+**Actions**: `observe` is accepted. `attack` and `move` are refused
+(`unsupported`): GFD's only player-versus-player damage is the duel lifecycle
+(`server/duel`, ended by `ReportHP`) plus an avatar's status effects, so an
+auto-attack on a player would be a second PvP implementation; a hero's position
+is reported by its client (`svpos`) and clamped by the server's speed rule (a
+text hero moves only through MUD commands), so an actor move would be a second
+movement authority.
+
+`applyActor` is the one entry point: it sends `mob:` identities to
+`applyMobActor` and `player:` identities to `applyPlayerActor`. A player
+attacking a mob is a request with `Actor: mob:<id>` and `By: player:<slot>`.
+Both kinds then share observation and action while each authority keeps owning
+its own state.
+
+**Tests**: `apps2/mud/player_actor_test.go`.
+
+## 6. Hamr World's view
+
+`server/actor/view.go` adds `View` and `BuildView`: a read-only snapshot of one
+zone's actors, filtered to that zone and sorted by actor ID, with each fact and
+its action list copied so nothing a client holds is aliased to live state.
+`apps2/mud/actor_view.go` gathers the facts (`(*player).ActorView`): the heroes
+in the zone (the caller included) from `gw.players`, and the zone's mobs from
+its `mob.Registry`, each through its own adapter.
+
+The view holds no AI and no state; rebuilding it reads the authorities again, so
+a knockout, a target change or a mob leaving the scene shows up on the next
+build. Dead and burrowed actors stay in the view with their state, so the client
+decides how to draw them. This is the view, not a new transport: `SVMOBS`,
+`SVPEERS` and `SVROSTER` are untouched, and a wire form is the separate
+follow-up.
+
+**Tests**: `server/actor/view_test.go`, `apps2/mud/actor_view_test.go`.
+
+**Still open**: a wire form for the view; shared behavior and parties on the
+same action path; the live `SV*` transport.
+
+## 7. Verification
 
 ```sh
 cd MONOREPO/PARENA
