@@ -324,6 +324,19 @@ the existing ones.
 `apps2/mud/actor_view_test.go` (live-view round trip, chunk reassembly and line
 budget, changed-only delivery, text players receive nothing).
 
+Hamr World's client renders it additively. The page host (`PARENA`,
+`stdlib/netkit/host/nk_host_survival.prn`) reassembles the chunks, decodes the
+percent-escaped fields, scales GFD units to SURVIVAL units (one unit = 10) and
+writes the zone's actors into `stdlib/shankpit_survival/sv_actors.prn`'s table.
+That layer draws only the mobs the live `SVMOBS` snapshot does not already stand
+in -- corpses, burrows, and mobs past the nearest nine -- while `SVPEERS` keeps
+the other heroes. It is read-only (no collision, targeting or AI), and it waits
+for the zone's `SVMOBS` snapshot because coverage cannot be known before it
+lands; a zone change empties the table until the new view arrives.
+
+**Tests**: `PARENA/tests/shankpit_survival_actors_test.mjs` (the table's
+coverage rule, states, clamping and reset).
+
 ## 7. Party actions on the same path
 
 Party membership joins the contract with three typed actions; the party code
@@ -366,8 +379,8 @@ reaches every online player, so party invitations cross zones; `observe` and
 the live party maps, cross-zone invite, every refusal without mutation, and the
 text commands still behaving as before).
 
-**Still open**: Hamr World's client rendering of `SVACTORS`; NPC party
-invitations; the live SHANKPIT↔GFD `SV*` mob transport.
+**Still open**: NPC party invitations; the live SHANKPIT↔GFD `SV*` mob
+transport.
 
 ## 8. Verification
 
