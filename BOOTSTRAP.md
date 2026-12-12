@@ -226,3 +226,20 @@ SHANKPIT, so a stale checkout will still show that error and is not this box's p
   needed the SDL headers: the "`make lobby` without sudo" recipe below, with one fix — `mkdir -p ~/.local/opt/sysdev`
   first, or `dpkg-deb -x` fails with "failed to create directory". **GCP is shut down**, so step 2 onward is moot
   (see the note at the top).
+
+## 2026-12-12 — clean-builds pass, what the CI test suites need beyond the recipes above
+
+(`/home/ubuntu/MONOREPO`, user `ubuntu`, no sudo; only SHANKPIT, PARENA, GoblinFoxDragon were present.) Both
+recipes above worked as written once `mkdir -p ~/.local/opt/llvm-toolchain ~/.local/opt/sysdev` came first (the same
+trap again). `~/.local/opt/sysdev/env.sh` was written by hand (CPATH incl. `usr/include/x86_64-linux-gnu`, which SDL2's
+`_real_SDL_config.h` needs; LIBRARY_PATH, LD_LIBRARY_PATH, PKG_CONFIG_PATH; PATH) and is sourced from `~/.bashrc`.
+Beyond that, PARENA's CI targets needed:
+
+- `lua5.1` (test-reflux-wow): `apt-get download lua5.1 liblua5.1-0` into the same sysdev prefix.
+- `python3 -m pip install --user ziglang` (test-v16-wasm) and `wasmtime pycryptodome cryptography asyncssh pyte aiohttp` (test-netkit, as `netkit.yml` installs).
+- node: the LTS tarball from nodejs.org unpacked into `~/.local/opt/node` (on PATH via env.sh). Without it the wasm suites print nothing and fail.
+- Sibling clones beside PARENA/SHANKPIT: `shankpit-460` (test-shankpit460), `BRAWLPIT` + `WOTAN` (test-brawlpit), `EDITOR.GAME` + `PELLEGRINO` (the lobby). `git clone --filter=blob:none` is enough.
+
+Result: GFD `go build/vet/test` clean; PARENA `make build` + every CI make target green, zero warnings (netkit's live
+samba/sshd/VNC/playwright checks SKIP, as designed); SHANKPIT `go vet/test` + all 37 `tests.yml` make targets green,
+zero warnings after SHANKPIT 11e9962. Not covered: PARENA's bazel half (no bazel here), the lobby/Windows builds.
