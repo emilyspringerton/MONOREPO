@@ -382,6 +382,38 @@ text commands still behaving as before).
 **Still open**: NPC party invitations; the live SHANKPIT↔GFD `SV*` mob
 transport.
 
+## 7a. NPCs and quests on the same path
+
+Townspeople are actors of kind `npc` (`npc:<npc id>`) in their zone's view
+(`apps2/mud/npc_actor.go`). An NPC is never attacked, moved or partied with.
+A caller in its zone may:
+
+| Action | Meaning |
+|---|---|
+| `observe` | the NPC's facts |
+| `talk` | `Result.Said` (its greeting) and `Result.Quests`: each of its quests as the caller stands with it (`locked`, `available`, `active`, `ready`, `done`) |
+| `quest_accept` | take the quest `Request.Quest` names; it must be one this NPC gives |
+| `quest_turn_in` | hand that quest in and collect its rewards |
+
+The facts list `talk`, plus the two quest actions when the NPC gives quests.
+The view is shared, so it says what the NPC can do; which quests a caller may
+take is only in that caller's `talk` answer. Both quest actions call the
+`questAccept`/`questTurnIn` cores the `quest-accept` and `quest-turn-in` text
+commands use, so the quest journal (`server/quest`) stays the only authority.
+A quest can require earlier ones (`Quest.Requires`). That is how the first-ship
+chain and the Untouchables' chain at Handington Docks run in order.
+
+Refusals: `unknown_quest` (no such quest, or not this NPC's), `quest_locked`,
+`quest_active`, `quest_done`, `quest_not_active`, `quest_incomplete`,
+`fame_too_low` (the talk command's reputation gate), plus the usual
+`wrong_actor` / `unknown_actor` / `unsupported`. Nothing changes on a refusal.
+
+The league bots are the first client (`apps2/mud/league_bots_quests.go`). Each
+decision a bot hands in a quest that is ready, or takes an open one (at most two
+active). Hamr World reads the view but sends no quest requests yet.
+
+**Tests**: `apps2/mud/docks_quests_test.go`, `server/quest/quest_test.go`.
+
 ## 8. Verification
 
 ```sh
