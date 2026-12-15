@@ -403,7 +403,13 @@ commands use, so the quest journal (`server/quest`) stays the only authority.
 A quest can require earlier ones (`Quest.Requires`). That is how the first-ship
 chain and the Untouchables' chain at Handington Docks run in order.
 
-Refusals: `unknown_quest` (no such quest, or not this NPC's), `quest_locked`,
+Quests are paced the FFXI way (`server/quest/pacing.go`): a level, a wait for
+the game day to turn, the giver's game hours, and people to talk to before a
+hand-in. An offer's `Status` can also be `level`, `waiting` or `closed`, and
+its `Note` says what it waits on ("come back at level 3", "talk to
+Meat-Hook"). Talking to an NPC a quest sends the caller to counts as the visit.
+
+Refusals: `quest_level`, `quest_wait`, `quest_closed`, `unknown_quest` (no such quest, or not this NPC's), `quest_locked`,
 `quest_active`, `quest_done`, `quest_not_active`, `quest_incomplete`,
 `fame_too_low` (the talk command's reputation gate), plus the usual
 `wrong_actor` / `unknown_actor` / `unsupported`. Nothing changes on a refusal.
