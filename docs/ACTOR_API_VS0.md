@@ -433,3 +433,10 @@ cd MONOREPO/SHANKPIT
 make test-actor-scenario
 make test-witness-ai-zombies   # pre-existing citizen population tests
 ```
+
+## Also on this shape: BIG_O's enemy scientists (SHANKPIT, 2026-12-22)
+
+`SHANKPIT/packages/simulation/bigo_rivals.h` follows the same rule (observe, one typed action, checked, refused with a reason and no
+change) for a whole player: a scientist who harvests DNA, raises a zombie horde and gives it orders. `bigo_rivals_set_policy` puts
+any player in a seat; the default is the PARENA rule `rival-plan`. Views and actions are flat structs. Nothing sends them over a
+network yet. Test: `make test-bigo-rivals`.
